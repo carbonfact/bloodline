@@ -13,35 +13,16 @@ import pandas as pd
 
 from . import erd
 from .apply import apply_data_lineage
-from .constants import DATA_LINEAGE_COLUMN
 from .context import get_lineage_context
+from .merging import fused_merge
+from .reading import source_metadata
 from .source import Source, SourceType
 from .tracking import is_data_lineage_tracked
-from .utils import to_dict_fast
+from .writing import stamp
 
 OriginalFunction = Callable[..., typing.Any]
 
 logger = logging.getLogger(__name__)
-
-
-def fuse_data_lineage_columns(df: pd.DataFrame) -> pd.DataFrame:
-    data_lineage_columns = [col for col in df.columns if isinstance(col, str) and col.startswith(DATA_LINEAGE_COLUMN)]
-    if len(data_lineage_columns) <= 1:
-        return df
-
-    fused = []
-    for row in to_dict_fast(df):
-        merged = {}
-        for column in data_lineage_columns:
-            payload = row[column]
-            if isinstance(payload, dict):
-                merged.update(payload)
-        fused.append(merged)
-
-    result = df.copy()
-    result[DATA_LINEAGE_COLUMN] = fused
-    drop_columns = [col for col in data_lineage_columns if col != DATA_LINEAGE_COLUMN]
-    return result.drop(columns=drop_columns)
 
 
 class PandasHookManager:
@@ -88,8 +69,8 @@ class PandasHookManager:
             if self._original_merge is None:
                 raise RuntimeError("Original 'merge' function is not defined.")
             inheritance = kwargs.pop("_lineage_inheritance", None)
-            merged = self._original_merge(left, right, *args, **kwargs)
-            merged = fuse_data_lineage_columns(merged)
+            original = self._original_merge
+            merged = fused_merge(left, right, lambda a, b: original(a, b, *args, **kwargs))
 
             if detected_relationship_hook is not None:
                 if (
@@ -116,8 +97,8 @@ class PandasHookManager:
             if self._original_join is None:
                 raise RuntimeError("Original 'join' function is not defined.")
             inheritance = kwargs.pop("_lineage_inheritance", None)
-            joined = self._original_join(self_df, other, *args, **kwargs)
-            joined = fuse_data_lineage_columns(joined)
+            original = self._original_join
+            joined = fused_merge(self_df, other, lambda a, b: original(a, b, *args, **kwargs))
 
             if detected_relationship_hook is not None:
                 if (
@@ -161,23 +142,34 @@ class PandasHookManager:
             pd.DataFrame.join = self._original_join  # type: ignore
 
     @staticmethod
-    def _tag_data_source(df: pd.DataFrame, args: tuple[typing.Any, ...], kwargs: dict[str, typing.Any]):
+    def _tag_data_source(loaded: typing.Any, args: tuple[typing.Any, ...], kwargs: dict[str, typing.Any]):
+        """What a reader returned, each of its rows sourced to the row of the file it holds."""
         if not is_data_lineage_tracked():
-            return df
+            return loaded
+        if isinstance(loaded, dict):
+            # `read_excel` returns one frame per sheet when asked for several
+            return {
+                sheet: PandasHookManager._tag_data_source(frame, args, {**kwargs, "sheet_name": sheet})
+                for sheet, frame in loaded.items()
+            }
+        if not isinstance(loaded, pd.DataFrame):
+            return loaded
 
-        filepath = PandasHookManager._extract_path(args, kwargs)
-        source = Source(
-            source_type=SourceType.DATA_SOURCE, source_metadata={"file_path": str(filepath) if filepath else None}
-        )
-        return apply_data_lineage(df, default_source=source)
+        metadata: dict[str, typing.Any] = {}
+        if (filepath := PandasHookManager._extract_path(args, kwargs)) is not None:
+            metadata["file_path"] = str(filepath)
+        if isinstance(sheet := kwargs.get("sheet_name"), str | int):
+            metadata["sheet_name"] = sheet
+        source = Source(source_type=SourceType.DATA_SOURCE, source_metadata={**metadata, "row_number": 0})
+        # the stamp sources every cell; the update then leaves an empty one without a source
+        return apply_data_lineage(stamp(loaded, loaded.columns, source), default_source=None)
 
     @staticmethod
     def _extract_path(args: tuple[typing.Any, ...], kwargs: dict[str, typing.Any]):
-        # TODO: handle Excel sheet name
         if args:
             candidate = args[0]
         else:
-            candidate = kwargs.get("path_or_buf") or kwargs.get("io")
+            candidate = kwargs.get("filepath_or_buffer") or kwargs.get("io")
         if isinstance(candidate, (str, Path)):
             return candidate
         return None
@@ -201,9 +193,7 @@ def _active_default_source() -> Source:
 
 
 def _list_tables_in_data_lineage(table: pd.DataFrame, join_key: str) -> list[str]:
-    if DATA_LINEAGE_COLUMN not in table.columns:
-        return []
-    return table[DATA_LINEAGE_COLUMN].str[join_key].str["source_metadata"].str["file_path"].unique().tolist()
+    return source_metadata(table, join_key, "file_path").dropna().unique().tolist()
 
 
 def _generate_relationships_between_tables(

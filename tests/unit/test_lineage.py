@@ -2,25 +2,23 @@ import logging
 
 import pandas as pd
 
-from bloodline.constants import DATA_LINEAGE_COLUMN
-from bloodline.lineage import Lineage
-from bloodline.source import SourceType
+import bloodline as bl
 
 
-def test_lineage_adds_column_with_default_source():
-    lineage = Lineage()
+def test_lineage_gives_every_value_the_default_source():
+    lineage = bl.Lineage()
 
     @lineage
     def build_df():
         return pd.DataFrame({"value": [1, 2]})
 
     result = build_df()
-    assert DATA_LINEAGE_COLUMN in result.columns
-    assert result.loc[0, DATA_LINEAGE_COLUMN]["value"]["source_type"] == SourceType.UNKNOWN.value
+    assert bl.has_lineage(result)
+    assert bl.source_types(result, "value").tolist() == ["UNKNOWN", "UNKNOWN"]
 
 
 def test_with_source_allows_custom_type():
-    lineage = Lineage()
+    lineage = bl.Lineage()
     heuristic = lineage.with_source(source="HEURISTIC", metadata={"heuristic_name": "mass_filler"})
 
     @heuristic
@@ -30,12 +28,13 @@ def test_with_source_allows_custom_type():
         return df
 
     result = fill(pd.DataFrame({"mass": [0]}))
-    assert result.loc[0, DATA_LINEAGE_COLUMN]["mass"]["source_type"] == "HEURISTIC"
-    assert result.loc[0, DATA_LINEAGE_COLUMN]["mass"]["source_metadata"]["heuristic_name"] == "mass_filler"
+    assert bl.field_source(result.iloc[0], "mass") == bl.Source(
+        source_type="HEURISTIC", source_metadata={"heuristic_name": "mass_filler"}
+    )
 
 
 def test_non_dataframe_result_emits_warning(caplog):
-    lineage = Lineage()
+    lineage = bl.Lineage()
 
     @lineage
     def invalid():
@@ -48,31 +47,29 @@ def test_non_dataframe_result_emits_warning(caplog):
 
 
 def test_tuple_return():
-    lineage = Lineage()
+    lineage = bl.Lineage()
 
     @lineage(return_arg=0)
     def build_df():
         return pd.DataFrame({"value": [1, 2]}), "foo"
 
     table, _ = build_df()
-    assert DATA_LINEAGE_COLUMN in table.columns
-    assert table.loc[0, DATA_LINEAGE_COLUMN]["value"]["source_type"] == SourceType.UNKNOWN.value
+    assert bl.source_types(table, "value").tolist() == ["UNKNOWN", "UNKNOWN"]
 
 
 def test_dict_return():
-    lineage = Lineage()
+    lineage = bl.Lineage()
 
     @lineage(return_arg="table")
     def build_df():
         return {"table": pd.DataFrame({"value": [1, 2]}), "foo": "bar"}
 
     table = build_df()["table"]
-    assert DATA_LINEAGE_COLUMN in table.columns
-    assert table.loc[0, DATA_LINEAGE_COLUMN]["value"]["source_type"] == SourceType.UNKNOWN.value
+    assert bl.source_types(table, "value").tolist() == ["UNKNOWN", "UNKNOWN"]
 
 
 def test_tuple_return_with_source():
-    lineage = Lineage()
+    lineage = bl.Lineage()
     heuristic = lineage.with_source(source="HEURISTIC", metadata={"heuristic_name": "mass_filler"})
 
     @heuristic(return_arg=0)
@@ -82,5 +79,5 @@ def test_tuple_return_with_source():
         return df, "foo"
 
     table, _ = fill(pd.DataFrame({"mass": [0]}))
-    assert table.loc[0, DATA_LINEAGE_COLUMN]["mass"]["source_type"] == "HEURISTIC"
-    assert table.loc[0, DATA_LINEAGE_COLUMN]["mass"]["source_metadata"]["heuristic_name"] == "mass_filler"
+    assert bl.source_types(table, "mass").tolist() == ["HEURISTIC"]
+    assert bl.source_metadata(table, "mass", "heuristic_name").tolist() == ["mass_filler"]
