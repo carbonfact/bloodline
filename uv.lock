@@ -12,9 +12,10 @@ resolution-markers = [
 
 [[package]]
 name = "bloodline"
-version = "0.3.0"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
+    { name = "numpy" },
     { name = "pandas" },
 ]
 
@@ -27,7 +28,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pandas", specifier = ">=2.3.3" }]
+requires-dist = [
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "pandas", specifier = ">=2.3.3" },
+]
 
 [package.metadata.requires-dev]
 dev = [

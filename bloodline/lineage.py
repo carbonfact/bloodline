@@ -37,7 +37,7 @@ class Lineage:
        (default source, extra source types, optional metadata).
     2. Install temporary pandas patches (``pd.read_csv``, ``pd.merge``, etc.).
     3. Execute the wrapped callable.
-    4. Ensure the returned dataframe exposes a ``data_lineage`` column via
+    4. Source every value of the returned dataframe via
        :func:`apply_data_lineage`.
 
     This mirrors the design goal we use internally: zero boilerplate for

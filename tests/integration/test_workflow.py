@@ -41,11 +41,12 @@ class TestIntegrationWorkflow:
         )
 
         enriched = fill_missing(enrich(products, suppliers))
-        assert "data_lineage" in enriched.columns
+        assert bl.has_lineage(enriched)
 
-        heuristic_entry = enriched.loc[enriched["sku"] == "SKU-003", "data_lineage"].iloc[0]["mass_in_grams"]
-        assert heuristic_entry["source_type"] == "HEURISTIC"
-        assert heuristic_entry["source_metadata"]["heuristic_name"] == "fallback_fill"
+        heuristic_entry = bl.field_source(enriched.loc[enriched["sku"] == "SKU-003"].iloc[0], "mass_in_grams")
+        assert heuristic_entry == bl.Source(
+            source_type="HEURISTIC", source_metadata={"heuristic_name": "fallback_fill"}
+        )
 
         mask = enriched["sku"] == "SKU-002"
         enriched.loc[mask, "mass_in_grams"] = 250
@@ -58,9 +59,8 @@ class TestIntegrationWorkflow:
             override=True,
         )
 
-        rule_entry = enriched.loc[mask, "data_lineage"].iloc[0]["mass_in_grams"]
-        assert rule_entry["source_type"] == "RULE"
-        assert rule_entry["source_metadata"]["rule_id"] == "mass_override"
+        rule_entry = bl.field_source(enriched.loc[mask].iloc[0], "mass_in_grams")
+        assert rule_entry == rule_source
 
     def test_decorator_reads_csv_and_preserves_metadata(self, tmp_path):
         csv_path = tmp_path / "products.csv"
@@ -73,9 +73,10 @@ class TestIntegrationWorkflow:
             return pd.read_csv(csv_path)
 
         df = load_products()
-        lineage_entry = df.loc[0, "data_lineage"]["sku"]
-        assert lineage_entry["source_type"] == bl.SourceType.DATA_SOURCE.value
-        assert str(csv_path) in lineage_entry["source_metadata"]["file_path"]
+        lineage_entry = bl.field_source(df.iloc[0], "sku")
+        assert lineage_entry == bl.Source(
+            source_type=bl.SourceType.DATA_SOURCE, source_metadata={"file_path": str(csv_path), "row_number": 0}
+        )
 
     def test_join_on_single_key_tracks_lineage(self):
         """Test that joining two tables on a single key properly tracks data lineage."""
@@ -120,13 +121,13 @@ class TestIntegrationWorkflow:
 
         # Verify the join worked correctly
         assert len(result) == 4
-        assert list(result.columns) == ["customer_id", "name", "city", "order_id", "amount", "data_lineage"]
+        assert list(bl.drop(result).columns) == ["customer_id", "name", "city", "order_id", "amount"]
 
-        # Verify data lineage column exists
-        assert "data_lineage" in result.columns
+        # Verify the table holds lineage
+        assert bl.has_lineage(result)
 
         # Check that lineage is tracked for all columns
-        first_row_lineage = result.iloc[0]["data_lineage"]
+        first_row_lineage = bl.as_dicts(result).iloc[0]
         assert "customer_id" in first_row_lineage
         assert "name" in first_row_lineage
         assert "city" in first_row_lineage
@@ -143,9 +144,8 @@ class TestIntegrationWorkflow:
         assert first_row_lineage["order_id"]["source_metadata"]["endpoint"] == "/orders"
         assert first_row_lineage["amount"]["source_type"] == "API"
 
-        # Verify the join key tracks lineage from one of the sources (either is valid)
-        customer_id_lineage = first_row_lineage["customer_id"]
-        assert customer_id_lineage["source_type"] in ["DATABASE", "API"]
+        # Verify the join key keeps the left side's source
+        assert first_row_lineage["customer_id"]["source_type"] == "DATABASE"
 
         # Verify the relationship has been picked up
         assert len(lineage.erd.relationships) == 1
